@@ -1,0 +1,37 @@
+version: 1
+
+doctor:
+  tools:
+    - name: go
+      min_version: "1.21"
+    - name: git
+  files:
+    - path: go.mod
+      desc: Go module manifest
+
+tasks:
+  fmt:
+    desc: Format all Go files with gofmt
+    cmds:
+      - gofmt -w .
+
+  vet:
+    desc: Run go vet static analysis
+    cmds:
+      - go vet ./...
+
+  test:
+    desc: Run all Go unit tests
+    cmds:
+      - go test -v ./...
+
+  check:
+    desc: Run vet and test concurrently
+    deps: [vet, test]
+    parallel: true
+
+  build:
+    desc: Build all packages and devrun CLI
+    deps: [check]
+    cmds:
+      - go build ./...

@@ -1,0 +1,6 @@
+/devrun.exe
+/devrun
+*.test
+coverage.out
+.env
+/PENJELASAN.md
