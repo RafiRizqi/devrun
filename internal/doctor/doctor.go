@@ -352,6 +352,53 @@ func checkCommand(ctx context.Context, c config.CommandCheck, opts Options) Chec
 	return res
 }
 
+// PlannedFix describes an auto-fix action that would be executed for a failing or warning check.
+type PlannedFix struct {
+	Category string
+	Name     string
+	Action   string
+	IsShell  bool
+}
+
+// PlanFixes returns the ordered list of fixes that Fix would run for report.
+func PlanFixes(report Report, workDir string) []PlannedFix {
+	if workDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			workDir = wd
+		}
+	}
+
+	var planned []PlannedFix
+	for _, r := range report.Results {
+		if r.Status != StatusFail && r.Status != StatusWarn {
+			continue
+		}
+
+		fixCmd := strings.TrimSpace(r.Fix)
+		if fixCmd != "" {
+			planned = append(planned, PlannedFix{
+				Category: r.Category,
+				Name:     r.Name,
+				Action:   fixCmd,
+				IsShell:  true,
+			})
+			continue
+		}
+
+		if r.Category == "files" && filepath.Base(r.Name) == ".env" {
+			if _, candidate, _, ok := findEnvExampleSource(workDir, r.Name); ok {
+				planned = append(planned, PlannedFix{
+					Category: r.Category,
+					Name:     r.Name,
+					Action:   fmt.Sprintf("copy %s -> %s", candidate, r.Name),
+					IsShell:  false,
+				})
+			}
+		}
+	}
+	return planned
+}
+
 // Fix attempts to remediate failing or warning checks using configured `fix` commands
 // or safe built-in fixes (such as copying .env.example to .env).
 func Fix(ctx context.Context, report Report, opts Options) []FixResult {
@@ -412,51 +459,59 @@ func Fix(ctx context.Context, report Report, opts Options) []FixResult {
 	return fixes
 }
 
-func tryCopyEnvExample(workDir, envRelPath string) (FixResult, bool) {
-	dst := envRelPath
-	if !filepath.IsAbs(dst) && workDir != "" {
-		dst = filepath.Join(workDir, dst)
+func findEnvExampleSource(workDir, envRelPath string) (srcPath, candidateName, dstPath string, ok bool) {
+	dstPath = envRelPath
+	if !filepath.IsAbs(dstPath) && workDir != "" {
+		dstPath = filepath.Join(workDir, dstPath)
 	}
-	if _, err := os.Stat(dst); err == nil {
+	if _, err := os.Stat(dstPath); err == nil {
 		// Never overwrite an existing .env file.
-		return FixResult{}, false
+		return "", "", "", false
 	}
 
-	dir := filepath.Dir(dst)
+	dir := filepath.Dir(dstPath)
 	for _, candidate := range []string{".env.example", ".env.sample"} {
 		src := filepath.Join(dir, candidate)
 		info, err := os.Stat(src)
 		if err != nil || info.IsDir() {
 			continue
 		}
-		data, err := os.ReadFile(src)
-		if err != nil {
-			return FixResult{
-				Category: "files",
-				Name:     envRelPath,
-				Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
-				Applied:  false,
-				Err:      err.Error(),
-			}, true
-		}
-		if err := os.WriteFile(dst, data, 0o600); err != nil {
-			return FixResult{
-				Category: "files",
-				Name:     envRelPath,
-				Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
-				Applied:  false,
-				Err:      err.Error(),
-			}, true
-		}
+		return src, candidate, dstPath, true
+	}
+	return "", "", "", false
+}
+
+func tryCopyEnvExample(workDir, envRelPath string) (FixResult, bool) {
+	src, candidate, dst, ok := findEnvExampleSource(workDir, envRelPath)
+	if !ok {
+		return FixResult{}, false
+	}
+
+	data, err := os.ReadFile(src)
+	if err != nil {
 		return FixResult{
 			Category: "files",
 			Name:     envRelPath,
 			Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
-			Applied:  true,
+			Applied:  false,
+			Err:      err.Error(),
 		}, true
 	}
-
-	return FixResult{}, false
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return FixResult{
+			Category: "files",
+			Name:     envRelPath,
+			Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
+			Applied:  false,
+			Err:      err.Error(),
+		}, true
+	}
+	return FixResult{
+		Category: "files",
+		Name:     envRelPath,
+		Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
+		Applied:  true,
+	}, true
 }
 
 func resolveFixDir(workDir, dir string) string {

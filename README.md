@@ -101,7 +101,7 @@ tasks:
 | --- | --- |
 | `devrun init [--force]` | Mendeteksi stack proyek dan membuat file starter `devrun.yaml` |
 | `devrun list [--json]` | Menampilkan daftar seluruh task yang tersedia |
-| `devrun doctor [--fix] [--json]` | Menjalankan semua pemeriksaan environment (dan perbaikan otomatis jika `--fix`) |
+| `devrun doctor [--fix] [-y\|--yes] [--json]` | Menjalankan semua pemeriksaan environment (dan perbaikan otomatis jika `--fix`) |
 | `devrun run <task...> [flags]` | Menjalankan satu atau beberapa task beserta dependensinya |
 | `devrun version` | Menampilkan versi `devrun` dan versi Go runtime |
 
@@ -113,7 +113,8 @@ tasks:
 
 ### Flag `devrun doctor`
 
-- `--fix`: menjalankan perintah perbaikan pada field `fix:` untuk check yang gagal/warning serta menyalin `.env.example` / `.env.sample` ke `.env` secara aman, lalu mengecek ulang environment
+- `--fix`: menampilkan rencana perbaikan lalu meminta konfirmasi `[y/N]` sebelum menjalankan perintah `fix:` untuk check yang gagal/warning serta menyalin `.env.example` / `.env.sample` ke `.env` secara aman, kemudian mengecek ulang environment
+- `-y, --yes`: langsung menerapkan perbaikan `--fix` tanpa prompt konfirmasi (wajib dipakai jika digabung dengan `--json`)
 - `--json`: menampilkan laporan doctor dalam format JSON
 
 ### Flag `devrun run`

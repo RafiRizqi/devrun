@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -18,8 +20,9 @@ import (
 
 func newDoctorCmd(root *rootOptions) *cobra.Command {
 	var (
-		asJSON  bool
-		autoFix bool
+		asJSON    bool
+		autoFix   bool
+		assumeYes bool
 	)
 
 	cmd := &cobra.Command{
@@ -39,14 +42,34 @@ func newDoctorCmd(root *rootOptions) *cobra.Command {
 			report := doctor.Run(cmd.Context(), cfg, opts)
 
 			if autoFix && (report.Failed > 0 || report.Warnings > 0) {
-				fixes := doctor.Fix(cmd.Context(), report, opts)
-				if len(fixes) > 0 {
-					recheck, err := executeDoctor(cmd.Context(), cfg, workDir, root.envFile)
-					if err != nil {
-						return err
+				planned := doctor.PlanFixes(report, workDir)
+				if len(planned) > 0 {
+					proceed := assumeYes
+					if !proceed {
+						if asJSON {
+							return fmt.Errorf("cannot prompt for confirmation with --json; pass --yes to apply fixes non-interactively")
+						}
+						proceed, err = confirmFixes(cmd.InOrStdin(), cmd.OutOrStdout(), planned)
+						if err != nil {
+							return err
+						}
+						if !proceed {
+							fmt.Fprintln(cmd.OutOrStdout(), ui.Dim("Fixes skipped."))
+							fmt.Fprintln(cmd.OutOrStdout())
+						}
 					}
-					recheck.Fixes = fixes
-					report = recheck
+
+					if proceed {
+						fixes := doctor.Fix(cmd.Context(), report, opts)
+						if len(fixes) > 0 {
+							recheck, err := executeDoctor(cmd.Context(), cfg, workDir, root.envFile)
+							if err != nil {
+								return err
+							}
+							recheck.Fixes = fixes
+							report = recheck
+						}
+					}
 				}
 			}
 
@@ -69,7 +92,24 @@ func newDoctorCmd(root *rootOptions) *cobra.Command {
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output doctor report as JSON")
 	cmd.Flags().BoolVar(&autoFix, "fix", false, "attempt to automatically fix failing checks")
+	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "apply doctor fixes without confirmation prompt")
 	return cmd
+}
+
+func confirmFixes(in io.Reader, out io.Writer, planned []doctor.PlannedFix) (bool, error) {
+	fmt.Fprintln(out, ui.Bold("Planned fixes:"))
+	for _, p := range planned {
+		fmt.Fprintf(out, "  - [%s] %s: %s\n", p.Category, p.Name, p.Action)
+	}
+	fmt.Fprintf(out, "Apply %d fix(es)? [y/N]: ", len(planned))
+
+	reader := bufio.NewReader(in)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read confirmation: %w", err)
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
 }
 
 func buildDoctorOptions(cfg *config.Config, workDir, extraEnvFile string) (doctor.Options, error) {

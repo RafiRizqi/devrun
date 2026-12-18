@@ -273,3 +273,45 @@ func TestFix_DoesNotOverwriteExistingEnvOrRunOnPass(t *testing.T) {
 		t.Fatal("expected tryCopyEnvExample not to overwrite existing .env")
 	}
 }
+
+func TestPlanFixes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ok.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Doctor: config.DoctorConfig{
+			Files: []config.FileCheck{
+				{Path: "ok.txt", Required: boolPtr(true), Fix: "echo nope > ok.txt"},
+				{Path: ".env", Required: boolPtr(true)},
+				{Path: "missing.txt", Required: boolPtr(false), Fix: "echo hi > missing.txt"},
+			},
+		},
+	}
+
+	report := Run(context.Background(), cfg, Options{WorkDir: dir, Env: map[string]string{}})
+	planned := PlanFixes(report, dir)
+	if len(planned) != 2 {
+		t.Fatalf("expected 2 planned fixes, got %+v", planned)
+	}
+	if planned[0].Name != ".env" || planned[0].IsShell || planned[0].Action != "copy .env.example -> .env" {
+		t.Fatalf("unexpected first planned fix: %+v", planned[0])
+	}
+	if planned[1].Name != "missing.txt" || !planned[1].IsShell || planned[1].Action != "echo hi > missing.txt" {
+		t.Fatalf("unexpected second planned fix: %+v", planned[1])
+	}
+
+	// If .env already exists, it must not be planned.
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("EXISTING=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report2 := Run(context.Background(), cfg, Options{WorkDir: dir, Env: map[string]string{}})
+	planned2 := PlanFixes(report2, dir)
+	if len(planned2) != 1 || planned2[0].Name != "missing.txt" {
+		t.Fatalf("expected only missing.txt planned when .env exists, got %+v", planned2)
+	}
+}
