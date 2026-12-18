@@ -160,3 +160,116 @@ func TestRun_RequiredFailureSetsOKFalse(t *testing.T) {
 		t.Fatalf("expected 1 failure, got %d", report.Failed)
 	}
 }
+
+func TestFix_EnvExampleAutoCopyAndRecheck(t *testing.T) {
+	dir := t.TempDir()
+	exampleContent := "APP_KEY=secret123\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte(exampleContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Doctor: config.DoctorConfig{
+			Files: []config.FileCheck{
+				{Path: ".env", Required: boolPtr(true)},
+			},
+		},
+	}
+
+	opts := Options{WorkDir: dir, Env: map[string]string{}}
+	report := Run(context.Background(), cfg, opts)
+	if report.OK {
+		t.Fatal("expected initial check to fail when .env is missing")
+	}
+
+	fixes := Fix(context.Background(), report, opts)
+	if len(fixes) != 1 || !fixes[0].Applied {
+		t.Fatalf("expected 1 applied fix, got %+v", fixes)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatalf("expected .env to be created: %v", err)
+	}
+	if string(gotBytes) != exampleContent {
+		t.Fatalf("got .env content %q, want %q", string(gotBytes), exampleContent)
+	}
+
+	recheck := Run(context.Background(), cfg, opts)
+	if !recheck.OK {
+		t.Fatalf("expected recheck to pass after fix, got %+v", recheck)
+	}
+}
+
+func TestFix_CustomFixCommand(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Doctor: config.DoctorConfig{
+			Files: []config.FileCheck{
+				{
+					Path:     "generated.txt",
+					Required: boolPtr(true),
+					Fix:      "echo ready > generated.txt",
+				},
+			},
+		},
+	}
+
+	opts := Options{WorkDir: dir, Env: map[string]string{"PATH": os.Getenv("PATH")}}
+	report := Run(context.Background(), cfg, opts)
+	if report.OK {
+		t.Fatal("expected initial check to fail")
+	}
+
+	fixes := Fix(context.Background(), report, opts)
+	if len(fixes) != 1 || !fixes[0].Applied {
+		t.Fatalf("expected custom fix command to succeed, got %+v", fixes)
+	}
+
+	recheck := Run(context.Background(), cfg, opts)
+	if !recheck.OK {
+		t.Fatalf("expected recheck to pass after custom fix, got %+v", recheck)
+	}
+}
+
+func TestFix_DoesNotOverwriteExistingEnvOrRunOnPass(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("NEW=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("EXISTING=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Doctor: config.DoctorConfig{
+			Files: []config.FileCheck{
+				{Path: ".env", Required: boolPtr(true), Fix: "echo SHOULD_NOT_RUN > .env"},
+			},
+		},
+	}
+
+	opts := Options{WorkDir: dir, Env: map[string]string{"PATH": os.Getenv("PATH")}}
+	report := Run(context.Background(), cfg, opts)
+	if !report.OK {
+		t.Fatalf("expected check to pass when .env exists: %+v", report)
+	}
+
+	fixes := Fix(context.Background(), report, opts)
+	if len(fixes) != 0 {
+		t.Fatalf("expected no fixes when all checks pass, got %+v", fixes)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBytes) != "EXISTING=1\n" {
+		t.Fatalf("expected existing .env untouched, got %q", string(gotBytes))
+	}
+
+	// Also verify tryCopyEnvExample refuses to overwrite if called directly.
+	if _, ok := tryCopyEnvExample(dir, ".env"); ok {
+		t.Fatal("expected tryCopyEnvExample not to overwrite existing .env")
+	}
+}

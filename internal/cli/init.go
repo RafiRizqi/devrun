@@ -5,67 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/RafiRizqi/devrun/internal/scaffold"
 	"github.com/RafiRizqi/devrun/internal/ui"
 )
-
-const starterConfigTemplate = `version: 1
-# env_file: .env
-# shell: "" # defaults to cmd on Windows, sh on Unix
-
-env:
-  APP_ENV: development
-
-doctor:
-  tools:
-    - name: go
-      min_version: "1.21"
-    - name: git
-  env:
-    - name: APP_ENV
-      desc: Application environment mode
-  files:
-    - path: go.mod
-      required: false
-      desc: Go module manifest
-  ports:
-    - port: 8080
-      host: 127.0.0.1
-      expect: free
-      label: App Server
-  commands:
-    - name: git-status
-      cmd: git --version
-
-tasks:
-  fmt:
-    desc: Format Go source files
-    cmds:
-      - gofmt -w .
-
-  vet:
-    desc: Run go vet static analysis
-    cmds:
-      - go vet ./...
-
-  test:
-    desc: Run unit test suite
-    cmds:
-      - go test -v ./...
-
-  check:
-    desc: Run static analysis and tests in parallel
-    deps: [vet, test]
-    parallel: true
-
-  build:
-    desc: Compile application binary
-    deps: [check]
-    cmds:
-      - go build ./...
-`
 
 func newInitCmd(root *rootOptions) *cobra.Command {
 	var force bool
@@ -84,17 +30,40 @@ func newInitCmd(root *rootOptions) *cobra.Command {
 				}
 			}
 
-			if dir := filepath.Dir(target); dir != "" && dir != "." {
+			absTarget, err := filepath.Abs(target)
+			if err != nil {
+				return err
+			}
+			dir := filepath.Dir(absTarget)
+			if dir != "" && dir != "." {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return fmt.Errorf("create directory %q: %w", dir, err)
 				}
 			}
 
-			if err := os.WriteFile(target, []byte(starterConfigTemplate), 0o644); err != nil {
+			res, err := scaffold.Detect(dir)
+			if err != nil {
+				return fmt.Errorf("detect project stack: %w", err)
+			}
+
+			if err := os.WriteFile(target, []byte(res.YAML), 0o644); err != nil {
 				return fmt.Errorf("write %q: %w", target, err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "%s Created %s\n", ui.Success("✓"), ui.Bold(target))
+			var detected []string
+			detected = append(detected, res.Stacks...)
+			if res.HasEnvExample {
+				detected = append(detected, ".env.example")
+			}
+
+			summary := ""
+			if len(detected) > 0 {
+				summary = fmt.Sprintf(" %s", ui.Dim("(detected: "+strings.Join(detected, ", ")+")"))
+			} else {
+				summary = fmt.Sprintf(" %s", ui.Dim("(generic template)"))
+			}
+
+			fmt.Fprintf(cmd.OutOrStdout(), "%s Created %s%s\n", ui.Success("✓"), ui.Bold(target), summary)
 			fmt.Fprintln(cmd.OutOrStdout(), ui.Dim("Run `devrun doctor` to check your environment or `devrun list` to see available tasks."))
 			return nil
 		},

@@ -17,7 +17,10 @@ import (
 )
 
 func newDoctorCmd(root *rootOptions) *cobra.Command {
-	var asJSON bool
+	var (
+		asJSON  bool
+		autoFix bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
@@ -29,9 +32,22 @@ func newDoctorCmd(root *rootOptions) *cobra.Command {
 				return err
 			}
 
-			report, err := executeDoctor(cmd.Context(), cfg, workDir, root.envFile)
+			opts, err := buildDoctorOptions(cfg, workDir, root.envFile)
 			if err != nil {
 				return err
+			}
+			report := doctor.Run(cmd.Context(), cfg, opts)
+
+			if autoFix && (report.Failed > 0 || report.Warnings > 0) {
+				fixes := doctor.Fix(cmd.Context(), report, opts)
+				if len(fixes) > 0 {
+					recheck, err := executeDoctor(cmd.Context(), cfg, workDir, root.envFile)
+					if err != nil {
+						return err
+					}
+					recheck.Fixes = fixes
+					report = recheck
+				}
 			}
 
 			if asJSON {
@@ -52,10 +68,11 @@ func newDoctorCmd(root *rootOptions) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output doctor report as JSON")
+	cmd.Flags().BoolVar(&autoFix, "fix", false, "attempt to automatically fix failing checks")
 	return cmd
 }
 
-func executeDoctor(ctx context.Context, cfg *config.Config, workDir, extraEnvFile string) (doctor.Report, error) {
+func buildDoctorOptions(cfg *config.Config, workDir, extraEnvFile string) (doctor.Options, error) {
 	var layers []map[string]string
 
 	if cfg.EnvFile != "" {
@@ -67,7 +84,7 @@ func executeDoctor(ctx context.Context, cfg *config.Config, workDir, extraEnvFil
 		if err != nil {
 			// Ignore missing cfg.EnvFile so doctor's own file/env checks can report it cleanly.
 			if !errors.Is(err, os.ErrNotExist) {
-				return doctor.Report{}, err
+				return doctor.Options{}, err
 			}
 		} else {
 			layers = append(layers, m)
@@ -85,21 +102,40 @@ func executeDoctor(ctx context.Context, cfg *config.Config, workDir, extraEnvFil
 		}
 		m, err := config.ParseDotEnv(p)
 		if err != nil {
-			return doctor.Report{}, err
+			return doctor.Options{}, err
 		}
 		layers = append(layers, m)
 	}
 
 	merged := config.MergeEnv(os.Environ(), layers...)
-	return doctor.Run(ctx, cfg, doctor.Options{
+	return doctor.Options{
 		WorkDir: workDir,
 		Env:     config.EnvSliceToMap(merged),
 		Shell:   cfg.Shell,
-	}), nil
+	}, nil
+}
+
+func executeDoctor(ctx context.Context, cfg *config.Config, workDir, extraEnvFile string) (doctor.Report, error) {
+	opts, err := buildDoctorOptions(cfg, workDir, extraEnvFile)
+	if err != nil {
+		return doctor.Report{}, err
+	}
+	return doctor.Run(ctx, cfg, opts), nil
 }
 
 func printDoctorReport(w io.Writer, report doctor.Report) {
 	fmt.Fprintln(w, ui.Bold("Environment Doctor"))
+	if len(report.Fixes) > 0 {
+		fmt.Fprintf(w, "\n%s\n", ui.Info("[applied fixes]"))
+		for _, f := range report.Fixes {
+			if f.Applied {
+				fmt.Fprintf(w, "  [%s] %-24s %s\n", ui.Success("FIXED"), f.Name, ui.Dim(f.Action))
+			} else {
+				fmt.Fprintf(w, "  [%s] %-24s %s (%s)\n", ui.Error("ERROR"), f.Name, ui.Dim(f.Action), f.Err)
+			}
+		}
+	}
+
 	if len(report.Results) == 0 {
 		fmt.Fprintln(w, ui.Dim("  No doctor checks configured."))
 		return
@@ -128,6 +164,9 @@ func printDoctorReport(w io.Writer, report doctor.Report) {
 				badge = ui.Error("FAIL")
 			}
 			fmt.Fprintf(w, "  [%s] %-24s %s\n", badge, item.Name, ui.Dim(item.Message))
+			if (item.Status == doctor.StatusFail || item.Status == doctor.StatusWarn) && item.Fix != "" {
+				fmt.Fprintf(w, "         %s\n", ui.Dim(fmt.Sprintf(`hint: fix with "devrun doctor --fix" (%s)`, item.Fix)))
+			}
 		}
 	}
 

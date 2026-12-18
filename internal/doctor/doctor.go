@@ -31,6 +31,17 @@ type CheckResult struct {
 	Status   CheckStatus `json:"status"`
 	Message  string      `json:"message"`
 	Required bool        `json:"required"`
+	Fix      string      `json:"fix,omitempty"`
+	FixDir   string      `json:"-"`
+}
+
+// FixResult records an auto-fix attempt performed by `devrun doctor --fix`.
+type FixResult struct {
+	Category string `json:"category"`
+	Name     string `json:"name"`
+	Action   string `json:"action"`
+	Applied  bool   `json:"applied"`
+	Err      string `json:"error,omitempty"`
 }
 
 // Report aggregates all doctor check results.
@@ -40,6 +51,7 @@ type Report struct {
 	Warnings int           `json:"warnings"`
 	OK       bool          `json:"ok"`
 	Results  []CheckResult `json:"results"`
+	Fixes    []FixResult   `json:"fixes,omitempty"`
 }
 
 // Options configures doctor execution.
@@ -134,6 +146,7 @@ func checkTool(ctx context.Context, t config.ToolCheck, opts Options) CheckResul
 		Category: "tools",
 		Name:     t.Name,
 		Required: req,
+		Fix:      t.Fix,
 	}
 
 	binPath, err := exec.LookPath(t.Name)
@@ -204,6 +217,7 @@ func checkEnv(e config.EnvCheck, env map[string]string) CheckResult {
 		Category: "env",
 		Name:     e.Name,
 		Required: req,
+		Fix:      e.Fix,
 	}
 
 	val, found := lookupEnv(env, e.Name)
@@ -246,6 +260,7 @@ func checkFile(f config.FileCheck, workDir string) CheckResult {
 		Category: "files",
 		Name:     f.Path,
 		Required: req,
+		Fix:      f.Fix,
 	}
 
 	target := f.Path
@@ -296,29 +311,25 @@ func checkPortItem(ctx context.Context, p config.PortCheck) CheckResult {
 		Status:   status,
 		Message:  msg,
 		Required: req,
+		Fix:      p.Fix,
 	}
 }
 
 func checkCommand(ctx context.Context, c config.CommandCheck, opts Options) CheckResult {
 	req := config.IsRequired(c.Required)
+	dir := resolveFixDir(opts.WorkDir, c.Dir)
 	res := CheckResult{
 		Category: "commands",
 		Name:     c.Name,
 		Required: req,
+		Fix:      c.Fix,
+		FixDir:   dir,
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	cmd := shell.BuildCommand(cmdCtx, opts.Shell, c.Cmd)
-	dir := opts.WorkDir
-	if c.Dir != "" {
-		if filepath.IsAbs(c.Dir) {
-			dir = c.Dir
-		} else {
-			dir = filepath.Join(opts.WorkDir, c.Dir)
-		}
-	}
 	cmd.Dir = dir
 	if len(opts.Env) > 0 {
 		cmd.Env = mapToEnvSlice(opts.Env)
@@ -339,6 +350,123 @@ func checkCommand(ctx context.Context, c config.CommandCheck, opts Options) Chec
 	res.Status = StatusPass
 	res.Message = "command succeeded"
 	return res
+}
+
+// Fix attempts to remediate failing or warning checks using configured `fix` commands
+// or safe built-in fixes (such as copying .env.example to .env).
+func Fix(ctx context.Context, report Report, opts Options) []FixResult {
+	if opts.WorkDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			opts.WorkDir = wd
+		}
+	}
+	if opts.Env == nil {
+		opts.Env = config.EnvSliceToMap(os.Environ())
+	}
+
+	var fixes []FixResult
+	for _, r := range report.Results {
+		if r.Status != StatusFail && r.Status != StatusWarn {
+			continue
+		}
+
+		fixCmd := strings.TrimSpace(r.Fix)
+		if fixCmd != "" {
+			fixDir := r.FixDir
+			if fixDir == "" {
+				fixDir = opts.WorkDir
+			}
+			cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			cmd := shell.BuildCommand(cmdCtx, opts.Shell, fixCmd)
+			cmd.Dir = fixDir
+			if len(opts.Env) > 0 {
+				cmd.Env = mapToEnvSlice(opts.Env)
+			}
+			out, err := cmd.CombinedOutput()
+			cancel()
+
+			fr := FixResult{
+				Category: r.Category,
+				Name:     r.Name,
+				Action:   fixCmd,
+				Applied:  err == nil,
+			}
+			if err != nil {
+				trimmed := strings.TrimSpace(string(out))
+				if trimmed != "" {
+					fr.Err = fmt.Sprintf("%v: %s", err, trimmed)
+				} else {
+					fr.Err = err.Error()
+				}
+			}
+			fixes = append(fixes, fr)
+			continue
+		}
+
+		if r.Category == "files" && filepath.Base(r.Name) == ".env" {
+			if fr, ok := tryCopyEnvExample(opts.WorkDir, r.Name); ok {
+				fixes = append(fixes, fr)
+			}
+		}
+	}
+	return fixes
+}
+
+func tryCopyEnvExample(workDir, envRelPath string) (FixResult, bool) {
+	dst := envRelPath
+	if !filepath.IsAbs(dst) && workDir != "" {
+		dst = filepath.Join(workDir, dst)
+	}
+	if _, err := os.Stat(dst); err == nil {
+		// Never overwrite an existing .env file.
+		return FixResult{}, false
+	}
+
+	dir := filepath.Dir(dst)
+	for _, candidate := range []string{".env.example", ".env.sample"} {
+		src := filepath.Join(dir, candidate)
+		info, err := os.Stat(src)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return FixResult{
+				Category: "files",
+				Name:     envRelPath,
+				Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
+				Applied:  false,
+				Err:      err.Error(),
+			}, true
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return FixResult{
+				Category: "files",
+				Name:     envRelPath,
+				Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
+				Applied:  false,
+				Err:      err.Error(),
+			}, true
+		}
+		return FixResult{
+			Category: "files",
+			Name:     envRelPath,
+			Action:   fmt.Sprintf("copy %s -> %s", candidate, envRelPath),
+			Applied:  true,
+		}, true
+	}
+
+	return FixResult{}, false
+}
+
+func resolveFixDir(workDir, dir string) string {
+	if dir == "" {
+		return workDir
+	}
+	if filepath.IsAbs(dir) || workDir == "" {
+		return dir
+	}
+	return filepath.Join(workDir, dir)
 }
 
 func mapToEnvSlice(m map[string]string) []string {

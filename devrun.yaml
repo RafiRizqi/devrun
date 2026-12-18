@@ -22,6 +22,7 @@ tasks:
 
   test:
     desc: Run all Go unit tests
+    watch: ["**/*.go"]
     cmds:
       - go test -v ./...
 

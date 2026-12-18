@@ -33,6 +33,7 @@ type ToolCheck struct {
 	MinVersion  string   `yaml:"min_version"`
 	VersionArgs []string `yaml:"version_args"`
 	Required    *bool    `yaml:"required"`
+	Fix         string   `yaml:"fix"`
 }
 
 // EnvCheck verifies an environment variable is present and non-empty.
@@ -40,6 +41,7 @@ type EnvCheck struct {
 	Name     string `yaml:"name"`
 	Required *bool  `yaml:"required"`
 	Desc     string `yaml:"desc"`
+	Fix      string `yaml:"fix"`
 }
 
 // FileCheck verifies a required file or directory exists on disk.
@@ -47,6 +49,7 @@ type FileCheck struct {
 	Path     string `yaml:"path"`
 	Required *bool  `yaml:"required"`
 	Desc     string `yaml:"desc"`
+	Fix      string `yaml:"fix"`
 }
 
 // PortCheck verifies a TCP port is either free or listening.
@@ -56,6 +59,7 @@ type PortCheck struct {
 	Expect   string `yaml:"expect"`
 	Label    string `yaml:"label"`
 	Required *bool  `yaml:"required"`
+	Fix      string `yaml:"fix"`
 }
 
 // CommandCheck runs a custom shell command and expects exit code 0.
@@ -64,6 +68,7 @@ type CommandCheck struct {
 	Cmd      string `yaml:"cmd"`
 	Dir      string `yaml:"dir"`
 	Required *bool  `yaml:"required"`
+	Fix      string `yaml:"fix"`
 }
 
 // TaskConfig defines a runnable task, its dependencies, environment, and commands.
@@ -75,6 +80,8 @@ type TaskConfig struct {
 	Env      map[string]string `yaml:"env"`
 	Deps     []string          `yaml:"deps"`
 	Parallel bool              `yaml:"parallel"`
+	Watch    []string          `yaml:"watch"`
+	Ignore   []string          `yaml:"ignore"`
 	Cmds     []string          `yaml:"cmds"`
 }
 
